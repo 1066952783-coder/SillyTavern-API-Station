@@ -1,1 +1,1 @@
-{"author": "ff", "auto_update": false, "display_name": "模型驿站（渠道轮换台）", "homePage": "https://github.com/1066952783-coder/SillyTavern-API-Station", "js": "index.js", "loading_order": 100, "optional": [], "requires": [], "version": "0.2.1"}
+{"author": "ff", "auto_update": false, "display_name": "模型驿站（渠道轮换台）", "homePage": "https://github.com/1066952783-coder/SillyTavern-API-Station", "js": "index.js", "loading_order": 100, "optional": [], "requires": [], "version": "0.3.0"}
