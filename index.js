@@ -1,4 +1,4 @@
-/* 模型驿站 / 渠道轮换台（API模型管家） v0.3.0
+/* 模型驿站 / 渠道轮换台（API模型管家） v0.3.1
  * 全自动优先：自动抓站子公开测速/成功率/定价渠道，自动打分排线路、自动切换；
  * 抓不到退回真实生成记录。余额可自动拉也可手动调；大小面板（贴边书签小窗）；
  * 综合日志；备份导入先预览、合并/覆盖、导入前自动留底可退回。
@@ -9,7 +9,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = '0.3.0';
+  var VERSION = '0.3.1';
   var STORE_KEY = 'api_channel_switcher_v1';
   var hostWin = window;
   try { if (window.parent && window.parent !== window && window.parent.document) hostWin = window.parent; } catch (e) {}
@@ -17,6 +17,7 @@
   var HOT_KEY = 'api_channel_switcher_hotcode_v1';
   var UPDATE_REPO = '1066952783-coder/SillyTavern-API-Station';
   var CHANGELOG = [
+    ['0.3.1', '接上检测/模型广场通道：一键智能导入贴网址自动检测补全（定价/可用率/模型/余额），每站可填自己的检测网址、官网、备用地址和快捷链接（只存本地），算钱四格自动填，导入后自动检测。'],
     ['0.3.0', '全自动大升级：自动抓站子测速/成功率/定价并自动排线路切换，额度单价与复合算钱，颜色对比根修（字更深更清），打字防抖不卡，首屏改自动仪表盘。'],
     ['0.2.1', '加上抽卡插件同款更新：打开面板静默检测只提醒、单独更新热切换不刷新、只升不降，站子/钥匙/方案更新不丢。'],
     ['0.2.0', '大小面板（书签小窗）、多套跨站方案、测速/成功率/自动建议、手动余额、综合日志、备份预览合并覆盖退回。'],
@@ -58,6 +59,7 @@
   var perf = { renders: 0, saves: 0, inputEvents: 0 };
   var calcChannelId = '', calcModelId = '';
   var showManualSchemes = false, hubImportPending = null, hubImportMode = 'merge';
+  var smartOpen = false, smartRunning = false, smartCancel = false, smartLog = [], smartResult = null, lastAutoDetect = null;
   var suppressLockOnce = false;
   var updateState = { status: 'idle', latestVersion: '', message: '', progress: 0, stage: '', checkedAt: 0 };
   var updateAbort = null, lastSilentCheckAt = 0;
@@ -92,7 +94,11 @@
     ch = ch && typeof ch === 'object' ? ch : {};
     ch.id = ch.id || uid(); ch.name = ch.name || '没名字的站子'; ch.baseUrl = ch.baseUrl || '';
     ch.flavor = ch.flavor || ''; ch.suitable = ch.suitable || ''; ch.tags = ch.tags || ''; ch.note = ch.note || '';
-    ch.balancePath = ch.balancePath || ''; ch.statusUrl = ch.statusUrl || '';
+    ch.balancePath = ch.balancePath || '';
+    ch.monitorUrl = ch.monitorUrl || ch.statusUrl || ''; ch.statusUrl = ch.monitorUrl;
+    ch.homepage = ch.homepage || ''; ch.backupUrl = ch.backupUrl || '';
+    ch.quickLinks = (Array.isArray(ch.quickLinks) ? ch.quickLinks : []).filter(function (q) { return q && q.url; }).map(function (q) { return { label: String(q.label || '快捷链接').slice(0, 30), url: String(q.url), note: String(q.note || '').slice(0, 80) }; }).slice(0, 8);
+    ch.detectNote = ch.detectNote || '';
     ch.accountToken = ch.accountToken || ''; ch.accountUserId = ch.accountUserId || '';
     if (ch.enabled === undefined) ch.enabled = true;
     ch.keys = Array.isArray(ch.keys) ? ch.keys : [];
@@ -107,6 +113,7 @@
       m.siteRate = (m.siteRate === '' || m.siteRate == null ? null : numOr(m.siteRate, null));
       m.siteMs = numOr(m.siteMs, 0); m.siteAvailable = m.siteAvailable === undefined ? null : m.siteAvailable;
       m.siteSource = m.siteSource || ''; m.siteAt = m.siteAt || ''; m.siteTs = m.siteTs || 0;
+      m.siteSampleLow = !!m.siteSampleLow; m.siteStatusText = m.siteStatusText || '';
     });
     var pr = ch.pricing && typeof ch.pricing === 'object' ? ch.pricing : {};
     ch.pricing = { unitPriceCny: (pr.unitPriceCny === '' || pr.unitPriceCny == null ? '' : numOr(pr.unitPriceCny, '')),
@@ -114,10 +121,10 @@
       groupRatio: Math.max(0.01, numOr(pr.groupRatio, 1)), quotaPerCny: numOr(pr.quotaPerCny, 0),
       paidCny: pr.paidCny === '' || pr.paidCny == null ? '' : numOr(pr.paidCny, ''),
       gotQuota: pr.gotQuota === '' || pr.gotQuota == null ? '' : numOr(pr.gotQuota, ''),
-      modelPrices: pr.modelPrices && typeof pr.modelPrices === 'object' ? pr.modelPrices : {} };
+      modelPrices: pr.modelPrices && typeof pr.modelPrices === 'object' ? pr.modelPrices : {}, quotaPerUnit: numOr(pr.quotaPerUnit, 0), displayRatio: pr.displayRatio || '' };
     var pb = ch.probe && typeof ch.probe === 'object' ? ch.probe : {};
     ch.probe = { status: pb.status || 'unknown', source: pb.source || '', endpoint: pb.endpoint || '',
-      checkedAt: pb.checkedAt || '', checkedTs: pb.checkedTs || 0, message: pb.message || '' };
+      checkedAt: pb.checkedAt || '', checkedTs: pb.checkedTs || 0, message: pb.message || '', failText: pb.failText || '' };
     var mb = ch.manualBalance && typeof ch.manualBalance === 'object' ? ch.manualBalance : {};
     ch.manualBalance = { value: (mb.value === '' || mb.value == null ? '' : numOr(mb.value, '')), unit: mb.unit || '¥',
       lowThreshold: (mb.lowThreshold === '' || mb.lowThreshold == null ? '' : numOr(mb.lowThreshold, '')),
@@ -296,7 +303,7 @@
   }
   function modelPrice(ch, m) {
     if (!ch || !m) return null;
-    var mp = (ch.pricing.modelPrices || {})[m.modelId] || (ch.pricing.modelPrices || {})[m.id];
+    var mp = (ch.pricing.modelPrices || {})[m.modelId] || (ch.pricing.modelPrices || {})[m.id] || fuzzyPrice(ch, m.modelId);
     return mp || null;
   }
   // 返回额度口径：input/output 为 额度/千token，perCall 为 额度/次；都已含分组倍率
@@ -346,10 +353,10 @@
     var worth = null;
     if (unit === '¥') worth = v;
     else if (unit === '$') worth = null; // 不乱换汇率
-    else if (up != null) worth = v * up;
+    else if (up != null) worth = (unit === '积分' || unit === '额度') && ch.pricing.quotaPerUnit && Math.abs(v) < ch.pricing.quotaPerUnit ? v * ch.pricing.quotaPerUnit * up : v * up;
     var cost = m ? calcModelCost(ch, m, avgChars) : null;
     var chats = null;
-    if (cost && cost.quotaPerChat > 0 && unit !== '¥' && unit !== '$') chats = Math.floor(v / cost.quotaPerChat);
+    if (cost && cost.quotaPerChat > 0 && unit !== '¥' && unit !== '$') chats = Math.floor(((unit === '积分' || unit === '额度') && ch.pricing.quotaPerUnit && Math.abs(v) < ch.pricing.quotaPerUnit ? v * ch.pricing.quotaPerUnit : v) / cost.quotaPerChat);
     else if (cost && cost.cnyPerChat > 0 && worth != null) chats = Math.floor(worth / cost.cnyPerChat);
     return { balance: v, unit: unit, worthCny: worth, chats: chats, cost: cost };
   }
@@ -366,7 +373,7 @@
   function pricingDisplay(ch) {
     var up = unitPrice(ch);
     if (up == null) return '额度单价还没数据（自动抓不到可在算钱里自己填）';
-    return '每额度约 ' + fmtMoney(up) + '（' + (ch.pricing.source === 'manual' ? '自己填的' : '站子定价') + '，估算）';
+    return (ch.pricing.displayRatio ? ch.pricing.displayRatio + ' · ' : '') + '每额度点约 ' + fmtMoney(up) + '（' + (ch.pricing.source === 'manual' ? '自己填的' : '站子定价') + '，估算）';
   }
   function modelPriceDisplay(ch, m) {
     var c = calcModelCost(ch, m, state.settings.calcAvgChars);
@@ -378,8 +385,44 @@
     if (c.cnyPer10kChars != null) parts.push(fmtMoney(c.cnyPer10kChars) + '/万字（估算）');
     return parts.join(' · ');
   }
+
+  function stripModelPrefix(name) { return String(name || '').replace(/^\[[^\]]+\]\s*/, '').trim().toLowerCase(); }
+  function fuzzyPrice(ch, modelId) {
+    var prices = (ch && ch.pricing && ch.pricing.modelPrices) || {}, target = stripModelPrefix(modelId), hits = [];
+    Object.keys(prices).forEach(function (k) { if (stripModelPrefix(k) === target && target) hits.push(prices[k]); });
+    return hits.length === 1 ? hits[0] : null; // 多个同名不同渠道不乱配
+  }
+  function matchModel(ch, rowName) {
+    var exact = ch.models.filter(function (m) { return m.modelId === rowName; });
+    if (exact.length) return exact;
+    var target = stripModelPrefix(rowName);
+    var hits = ch.models.filter(function (m) { return stripModelPrefix(m.modelId) === target && target; });
+    return hits.length === 1 ? hits : [];
+  }
+  function parseSiteStatus(data) {
+    var d = data && data.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data : data;
+    if (!d || typeof d !== 'object') return null;
+    function num(v) { var n = Number(v); return isFinite(n) ? n : null; }
+    var info = { price: num(d.price), quotaPerUnit: num(d.quota_per_unit || d.quotaPerUnit),
+      systemName: d.system_name || d.systemName || '', serverAddress: d.server_address || d.serverAddress || '',
+      checkinEnabled: !!d.checkin_enabled, quotaDisplayType: d.quota_display_type || '' };
+    return (info.price != null || info.quotaPerUnit != null || info.systemName) ? info : null;
+  }
+  function parsePerfData(data) {
+    var arr = data && data.data && Array.isArray(data.data.models) ? data.data.models
+      : data && Array.isArray(data.models) ? data.models : Array.isArray(data) ? data : [];
+    return arr.filter(function (x) { return x && (x.model_name || x.model); }).map(function (x) {
+      var rate = Number(x.success_rate != null ? x.success_rate : x.availability);
+      if (isFinite(rate) && rate <= 1 && rate > 0) rate = rate * 100;
+      var tps = Number(x.avg_tps || 0), ms = Number(x.avg_latency_ms || x.latency_ms || 0);
+      var low = (!isFinite(rate) || rate === 0) && !tps; // 0%且无吞吐多半没流量，标样本少不误杀
+      return { model: String(x.model_name || x.model), rate: low ? null : (isFinite(rate) ? Math.round(rate * 10) / 10 : null),
+        ms: ms > 0 ? Math.round(ms) : null, sampleLow: low,
+        available: low ? null : (rate >= 50), statusText: x.status || (low ? '样本少' : rate >= 95 ? '正常' : rate >= 80 ? '良好' : rate >= 50 ? '波动' : '异常') };
+    });
+  }
   // 解析公开定价：new-api /api/pricing、通用 input/output price、倍率、充值比例
-  function parsePricingData(data) {
+  function parsePricingData(data, statusInfo) {
     var out = { modelPrices: {}, groupRatio: null, quotaPerCny: 0, unitPriceCny: null, source: '站子定价接口' };
     if (!data || typeof data !== 'object') return out;
     var root = data.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data : data;
@@ -389,10 +432,11 @@
       var gv = gr.default != null ? gr.default : gr[Object.keys(gr)[0]];
       if (num(gv) != null) out.groupRatio = num(gv);
     } else if (num(gr) != null) out.groupRatio = num(gr);
-    var qpu = num(root.quota_per_unit || root.quotaPerUnit || data.quota_per_unit);
-    var price = num(root.price || root.topup_price || root.recharge_price);
+    var qpu = num(root.quota_per_unit || root.quotaPerUnit || data.quota_per_unit || (statusInfo && statusInfo.quotaPerUnit));
+    var price = num(root.price || root.topup_price || root.recharge_price || (statusInfo && statusInfo.price));
+    out.quotaPerUnit = qpu || 0;
     // new-api: quota_per_unit 常见 500000（=1美元额度点）；price 常见为每美元人民币价
-    if (qpu && price && price > 0) { out.quotaPerCny = qpu / price; out.unitPriceCny = price / qpu; }
+    if (qpu && price && price > 0) { out.quotaPerCny = qpu / price; out.unitPriceCny = price / qpu; out.displayRatio = '¥1≈' + Math.round((1/price)*100)/100 + ' 额度'; }
     var ratio = num(root.recharge_ratio || root.topup_ratio || root.exchange_rate);
     if (ratio && ratio > 0 && !out.unitPriceCny) { out.quotaPerCny = ratio; out.unitPriceCny = 1 / ratio; }
     var arr = Array.isArray(data.data) ? data.data : Array.isArray(root.models) ? root.models : Array.isArray(root.pricing) ? root.pricing : Array.isArray(root) ? root : [];
@@ -431,6 +475,8 @@
       if (parsed.unitPriceCny) { ch.pricing.unitPriceCny = parsed.unitPriceCny; ch.pricing.quotaPerCny = parsed.quotaPerCny || 0; changed = true; }
     }
     Object.keys(parsed.modelPrices || {}).forEach(function (k) { ch.pricing.modelPrices[k] = parsed.modelPrices[k]; changed = true; });
+    if (parsed.quotaPerUnit) { ch.pricing.quotaPerUnit = parsed.quotaPerUnit; changed = true; }
+    if (parsed.displayRatio) { ch.pricing.displayRatio = parsed.displayRatio; changed = true; }
     if (changed) {
       if (ch.pricing.source !== 'manual') ch.pricing.source = 'auto';
       ch.pricing.updatedAt = nowText(); ch.pricing.updatedTs = Date.now();
@@ -442,7 +488,7 @@
   function entryMetrics(e) {
     var m = e.model, ch = e.channel;
     var real = successRate(m);
-    var siteFresh = m.siteRate != null && (!m.siteTs || Date.now() - m.siteTs < 24 * 3600000);
+    var siteFresh = !m.siteSampleLow && m.siteRate != null && (!m.siteTs || Date.now() - m.siteTs < 24 * 3600000);
     var rate = null, rateSource = '还没数据';
     if (siteFresh && real.rate != null && real.reliable) { rate = Math.round(m.siteRate * 0.6 + real.rate * 0.4); rateSource = '站子渠道+实测'; }
     else if (siteFresh) { rate = m.siteRate; rateSource = m.siteSource || '站子渠道'; }
@@ -490,9 +536,13 @@
   function entryReason(e) {
     var mt = e._metrics || entryMetrics(e);
     var parts = [];
-    if (mt.rate != null) parts.push('成功率 ' + mt.rate + '%（' + mt.rateSource + '）');
+    if (mt.rate != null) parts.push('可用率 ' + mt.rate + '%（' + mt.rateSource + '）');
+    else if (e.model.siteSampleLow) parts.push('可用率样本少');
     if (mt.ms) parts.push((mt.ms / 1000).toFixed(1) + 's');
-    if (mt.cost10k != null) parts.push(fmtMoney(mt.cost10k) + '/万字估算');
+    var chatCost = calcModelCost(e.channel, e.model, state.settings.calcAvgChars);
+    if (chatCost && chatCost.cnyPerChat != null) parts.push('聊一次约 ' + fmtMoney(chatCost.cnyPerChat));
+    if (mt.cost10k != null) parts.push(fmtMoney(mt.cost10k) + '/万字');
+    if ((!chatCost || chatCost.cnyPerChat == null) && mt.cost10k == null) parts.push('价格未知');
     if (mt.available === false) parts.push('站子显示不可用');
     if (mt.lowBalance) parts.push('余额低');
     if (mt.cooling) parts.push('冷却中');
@@ -558,6 +608,25 @@
     var cur = entries.filter(function (e) { return e.channel.id === state.activeChannelId && e.model.id === state.activeModelId; })[0] || null;
     if (cur && best.channel.id === cur.channel.id && best.model.id === cur.model.id) return { best: best, current: cur, isCurrentBest: true };
     return { best: best, current: cur, isCurrentBest: false, reason: entryReason(best), cost: '' };
+  }
+
+  function modelFamily(modelId) {
+    var n = stripModelPrefix(modelId);
+    var fams = [['gemini','Gemini'],['claude','Claude'],['gpt','GPT'],['grok','Grok'],['deepseek','DeepSeek'],['qwen','Qwen'],['llama','Llama'],['mistral','Mistral'],['glm','GLM'],['kimi','Kimi'],['doubao','豆包'],['ernie','文心'],['hunyuan','混元']];
+    for (var i = 0; i < fams.length; i++) if (n.indexOf(fams[i][0]) >= 0) return fams[i][1];
+    if (/^o[134](-|$)/.test(n)) return 'GPT';
+    return '其他';
+  }
+  function familyRecommend() {
+    var entries = allEntries();
+    if (!entries.length) return { overall: null, families: [], demoted: [] };
+    var ranked = rankEntries(entries, state.settings.pickMode);
+    function ok(e) { var mt = e._metrics || entryMetrics(e); return mt.available !== false && (mt.rate == null || mt.rate >= 80) && !e.model.siteSampleLow; }
+    var good = ranked.filter(ok);
+    var demoted = ranked.filter(function (e) { return !ok(e); });
+    var byFam = {};
+    good.forEach(function (e) { var f = modelFamily(e.model.modelId); if (!byFam[f]) byFam[f] = e; });
+    return { overall: good[0] || null, families: Object.keys(byFam).map(function (f) { return { family: f, entry: byFam[f] }; }), demoted: demoted };
   }
   function pickModeLabel(m) { return { balanced: '均衡', speed: '速度优先', success: '成功率优先', cheap: '省钱优先' }[m] || '均衡'; }
 
@@ -837,7 +906,7 @@
           lastErrorSwitchAt = Date.now();
           var scheme2 = activeScheme();
           setCooldown(ch.id, model.id, scheme2 ? scheme2.cooldownMin : 10);
-          switchToNext('刚才报错已达设定次数，已自动换好下家，再点一次发送/重新生成就会用');
+          switchToNext('刚才报错已达设定次数，已自动换好下家，再点一次发送/重新生成就会用' + (ch.monitorUrl ? '（也可先看这家的检测页是否飘红：' + ch.monitorUrl + '）' : ''));
         } else if (state.settings.autoSwitchOnError) {
           toast('刚才生成报错了（连续 ' + (model ? model.errorCount : 1) + '/' + th + ' 次），再报错就会自动换下家。');
         }
@@ -1058,8 +1127,8 @@
       if (Array.isArray(o)) { o.forEach(function (x) { walk(x, depth + 1); }); return; }
       if (typeof o === 'object') {
         var name = o.model || o.model_name || o.modelId || o.id || o.name;
-        var rate = o.success_rate != null ? o.success_rate : o.successRate != null ? o.successRate : o.rate != null ? o.rate : o.availability;
-        var ms = o.latency != null ? o.latency : o.latency_ms != null ? o.latency_ms : o.response_time != null ? o.response_time : o.avg_latency;
+        var rate = o.success_rate != null ? o.success_rate : o.successRate != null ? o.successRate : o.rate != null ? o.rate : o.availability != null ? o.availability : o.uptime;
+        var ms = o.latency != null ? o.latency : o.latency_ms != null ? o.latency_ms : o.avg_latency_ms != null ? o.avg_latency_ms : o.response_time != null ? o.response_time : o.avg_latency;
         if (name && (rate != null || ms != null) && typeof name === 'string') push(name, rate, ms);
         Object.keys(o).forEach(function (k) { if (typeof o[k] === 'object') walk(o[k], depth + 1); });
       }
@@ -1095,23 +1164,27 @@
     });
   }
   /* ---------- 自动探测站子渠道：状态/测速/定价（公开只读，不带聊天钥匙） ---------- */
+  function probeOrigins(ch) {
+    var list = [];
+    function add(u) { var o = u ? originOf(/^https?:\/\//i.test(u) ? u : 'https://' + u) : ''; if (o && list.indexOf(o) < 0) list.push(o); }
+    add(ch.monitorUrl || ch.statusUrl); // 用户自己填的检测/广场网址优先，只存本地
+    add(ch.baseUrl); add(ch.homepage); add(ch.backupUrl);
+    return list;
+  }
   function probeCandidates(ch) {
-    var base = normalizeBase(ch.baseUrl), origin = originOf(base), list = [];
-    function add(u) { if (u && list.indexOf(u) < 0) list.push(u); }
-    if (ch.statusUrl) add(/^https?:\/\//i.test(ch.statusUrl) ? ch.statusUrl : 'https://' + ch.statusUrl);
-    // new-api/one-api/sub2api 等常见公开接口；只读 GET、不带密钥、节流探测
-    ['/api/pricing', '/api/status', '/api/models', '/api/uptime/status', '/api/monitor', '/api/health',
-     '/api/v1/pricing', '/api/v1/status', '/status'].forEach(function (path) { add(origin + path); });
-    return list.slice(0, 9);
+    var list = [];
+    probeOrigins(ch).forEach(function (origin) {
+      ['/api/pricing', '/api/status', '/api/perf-metrics/summary', '/api/models', '/api/uptime/status', '/api/monitor', '/api/health', '/api/v1/pricing', '/api/v1/status']
+        .forEach(function (path) { var u = origin + path; if (list.indexOf(u) < 0) list.push(u); });
+    });
+    return list;
   }
   function parseProbeData(data) {
     var rows = parseStatusData(data);
     var pricing = parsePricingData(data);
-    // pricing 里的模型也算探到（可用+定价），成功率/延迟可能没有
     Object.keys(pricing.modelPrices).forEach(function (name) {
       if (!rows.some(function (r) { return r.model === name; })) rows.push({ model: name, rate: null, ms: null, available: true });
     });
-    // 可用状态字段
     function walk(o, depth) {
       if (!o || depth > 4) return;
       if (Array.isArray(o)) { o.forEach(function (x) { walk(x, depth + 1); }); return; }
@@ -1121,8 +1194,10 @@
         if (name && typeof name === 'string' && avail != null) {
           var row = rows.filter(function (r) { return r.model === name; })[0];
           if (!row) { row = { model: name, rate: null, ms: null }; rows.push(row); }
-          row.available = (avail === true || avail === 1 || /^(up|online|available|ok|enabled|正常|可用)$/i.test(String(avail)));
-          if (/^(down|offline|disabled|error|不可用|停用)$/i.test(String(avail))) row.available = false;
+          if (typeof avail === 'string' && /正常|良好|波动|异常|样本/.test(avail)) row.statusText = avail;
+          row.available = (avail === true || avail === 1 || /^(up|online|available|ok|enabled|正常|良好|可用)$/i.test(String(avail)));
+          if (/^(down|offline|disabled|error|异常|不可用|停用)$/i.test(String(avail))) row.available = false;
+          if (o.sample_low || o.low_sample || /样本少/.test(String(avail))) { row.sampleLow = true; row.rate = null; row.available = null; }
         }
         Object.keys(o).forEach(function (k) { if (typeof o[k] === 'object') walk(o[k], depth + 1); });
       }
@@ -1133,58 +1208,96 @@
   function applyProbeRows(ch, rows, source) {
     var hit = 0;
     rows.forEach(function (r) {
-      ch.models.forEach(function (m) {
-        if (m.modelId === r.model) {
-          if (r.rate != null) m.siteRate = r.rate;
-          if (r.ms) m.siteMs = r.ms;
-          if (r.available != null) m.siteAvailable = r.available;
-          m.siteSource = source || '站子渠道';
-          m.siteAt = nowText(); m.siteTs = Date.now();
-          hit++;
-        }
+      matchModel(ch, r.model).forEach(function (m) {
+        if (r.sampleLow) { m.siteSampleLow = true; }
+        else if (r.rate != null) { m.siteRate = r.rate; m.siteSampleLow = false; }
+        if (r.ms) m.siteMs = r.ms;
+        if (r.available != null) m.siteAvailable = r.available;
+        if (r.statusText) m.siteStatusText = r.statusText;
+        m.siteSource = source || '站子渠道';
+        m.siteAt = nowText(); m.siteTs = Date.now();
+        hit++;
       });
     });
     return hit;
   }
-  function probeChannel(ch, force) {
-    if (!ch.probe) ch.probe = { status: '', source: '', endpoint: '', checkedAt: '', checkedTs: 0, message: '' };
-    if (!ch.pricing) ch.pricing = { unitPriceCny: '', source: '', updatedAt: '', updatedTs: 0, groupRatio: 1, quotaPerCny: 0, paidCny: '', gotQuota: '', modelPrices: {} };
-    if (!ch || !ch.baseUrl) return Promise.resolve(false);
+  function probeFailText(errors) {
+    if (errors.login) return '检测/广场接口要登录才能看（返回 ' + errors.login + '），插件不带你的钥匙去检测站，所以抓不到；可自己填充值比例和余额兜底。';
+    if (errors.cors) return '浏览器拦了跨域或网络不通，检测/广场数据抓不回来（不代表站子填错了）；可自己填充值比例和余额兜底。';
+    if (errors.notFound) return '这个站子没公开定价/监控接口（接口不存在），已退回用你的真实聊天记录；算钱可自己填充值比例兜底。';
+    return '没抓到公开定价/监控数据，已退回用你的真实聊天记录；算钱可自己填充值比例兜底。';
+  }
+  function probeChannel(ch, force, onStep) {
+    if (!ch) return Promise.resolve(false);
+    ch = normalizeChannel(ch);
+    if (!ch.baseUrl && !ch.monitorUrl) return Promise.resolve(false);
     if (!force && ch.probe.checkedTs && Date.now() - ch.probe.checkedTs < 10 * 60000) return Promise.resolve(false);
-    var urls = probeCandidates(ch), idx = 0, found = false;
-    function tryNext() {
-      if (idx >= urls.length) return Promise.resolve(found);
-      var url = urls[idx++];
-      return fetchWithTimeout(url, { method: 'GET', headers: { Accept: 'application/json' } }, 5000)
-        .then(function (r) { if (!r.ok) return tryNext(); return r.text().then(function (t) {
-          var data; try { data = JSON.parse(t); } catch (e) { data = t; }
-          var parsed = parseProbeData(data);
-          var hit = applyProbeRows(ch, parsed.rows, '站子渠道');
-          var priced = applyPricing(ch, parsed.pricing);
-          if (hit || priced || parsed.rows.length) {
-            found = true;
-            ch.probe.status = 'ok'; ch.probe.source = '站子渠道'; ch.probe.endpoint = url.replace(/^https?:\/\/[^/]+/, '');
-            ch.probe.checkedAt = nowText(); ch.probe.checkedTs = Date.now();
-            ch.probe.message = '已自动抓到 ' + parsed.rows.length + ' 个模型数据' + (priced ? '和定价' : '');
-            saveState();
-            addLog('speed', '自动探测 ' + ch.name + '：从站子渠道抓到 ' + parsed.rows.length + ' 个模型' + (priced ? '，定价已更新（' + pricingDisplay(ch) + '）' : '') + '。');
-            return true;
-          }
-          return tryNext();
-        }).catch(function () { return tryNext(); }); })
-        .catch(function () { return tryNext(); });
+    var origins = probeOrigins(ch), errors = {}, got = { pricing: null, status: null, perf: [], rows: 0, priced: false, source: '', endpoints: [] };
+    function step(t) { if (onStep) try { onStep(t); } catch (e) {} }
+    function fetchJson(url) {
+      return fetchWithTimeout(url, { method: 'GET', headers: { Accept: 'application/json' } }, 6000).then(function (r) {
+        if (!r.ok) { if (r.status === 401 || r.status === 403) errors.login = r.status; else if (r.status === 404) errors.notFound = 1; throw new Error('HTTP ' + r.status); }
+        return r.text().then(function (t) { try { return JSON.parse(t); } catch (e) { return t; } });
+      }).catch(function (e) {
+        if (!/HTTP/.test(String(e && e.message))) errors.cors = 1;
+        throw e;
+      });
     }
-    return tryNext().then(function (ok) {
-      if (!ok) {
-        ch.probe.status = 'none'; ch.probe.source = '你的实测'; ch.probe.checkedAt = nowText(); ch.probe.checkedTs = Date.now();
-        ch.probe.message = '站子没公开测速/定价渠道，已自动退回用你的真实聊天记录判断';
-        saveState();
-        addLog('speed', '自动探测 ' + ch.name + '：没抓到公开渠道数据，退回用你的实测成功率/速度。');
-      }
-      arrangeAuto('自动探测后', { silent: !ok });
-      refreshAll();
-      return ok;
+    var chain = Promise.resolve();
+    origins.forEach(function (origin) {
+      chain = chain.then(function () {
+        if (got.pricing && got.status && got.perf.length) return null;
+        var host = origin.replace(/^https?:\/\//, '');
+        var jobs = [];
+        if (!got.pricing) jobs.push(fetchJson(origin + '/api/pricing').then(function (d) {
+          var pr = parsePricingData(d, got.status);
+          var prRows = parseProbeData(d).rows.filter(function (r) { return r.rate != null || r.ms; }); if (prRows.length && !got.perf.length) got.perf = prRows;
+          if (Object.keys(pr.modelPrices).length || pr.unitPriceCny) { got.pricing = pr; got.source = host; got.endpoints.push('/api/pricing'); step('抓到模型广场定价（' + Object.keys(pr.modelPrices).length + ' 个模型）'); }
+        }).catch(function () {}));
+        if (!got.status) jobs.push(fetchJson(origin + '/api/status').then(function (d) {
+          var st = parseSiteStatus(d);
+          if (st) { got.status = st; if (!got.source) got.source = host; got.endpoints.push('/api/status');
+            if (st.systemName && (!ch.name || /没名字|导入站子/.test(ch.name))) ch.name = st.systemName;
+            step('抓到站子信息' + (st.price != null ? '，充值比例已对账' : '')); }
+        }).catch(function () {}));
+        if (!got.perf.length) jobs.push(fetchJson(origin + '/api/perf-metrics/summary').then(function (d) {
+          var rows = parsePerfData(d);
+          if (rows.length) { got.perf = rows; if (!got.source) got.source = host; got.endpoints.push('/api/perf-metrics/summary'); step('抓到监控可用率（' + rows.length + ' 个模型）'); }
+        }).catch(function () {}));
+        return Promise.all(jobs);
+      });
     });
+    return chain.then(function () {
+      // 定价先抓到、状态后抓到时，用状态里的比例重新解析一次，算钱四格才能自动填
+      if (got.pricing && got.status && !got.pricing.unitPriceCny && got.status.price && got.status.quotaPerUnit) {
+        got.pricing.unitPriceCny = got.status.price / got.status.quotaPerUnit;
+        got.pricing.quotaPerCny = got.status.quotaPerUnit / got.status.price;
+        got.pricing.quotaPerUnit = got.status.quotaPerUnit;
+        got.pricing.displayRatio = '¥1≈' + Math.round((1 / got.status.price) * 100) / 100 + ' 额度';
+        Object.keys(got.pricing.modelPrices).forEach(function (k) {
+          var mp = got.pricing.modelPrices[k];
+          if (mp.perCall != null && mp.perCall < 1000) mp.perCall = mp.perCall * got.status.quotaPerUnit;
+        });
+      }
+      var sourceLabel = got.source ? ('检测站 ' + got.source) : '站子渠道';
+      if (got.pricing) got.priced = applyPricing(ch, got.pricing);
+      if (got.perf.length) got.rows += applyProbeRows(ch, got.perf, sourceLabel);
+      var ok = !!(got.priced || got.rows || got.status);
+      ch.probe.checkedAt = nowText(); ch.probe.checkedTs = Date.now();
+      if (ok) {
+        ch.probe.status = 'ok'; ch.probe.source = sourceLabel; ch.probe.endpoint = got.endpoints.join(' ');
+        ch.probe.failText = '';
+        ch.probe.message = '已自动抓到' + (got.priced ? '广场定价' : '') + (got.perf.length ? '、监控可用率 ' + got.perf.length + ' 个模型' : '') + (got.status ? '、站子信息' : '') + ' · ' + nowText();
+        addLog('speed', '自动探测 ' + ch.name + '：' + ch.probe.message + '（来源 ' + sourceLabel + (got.priced ? '，' + pricingDisplay(ch) : '') + '）。');
+      } else {
+        ch.probe.status = 'none'; ch.probe.source = '你的实测';
+        ch.probe.failText = probeFailText(errors);
+        ch.probe.message = ch.probe.failText;
+        addLog('speed', '自动探测 ' + ch.name + '：' + ch.probe.failText);
+      }
+      saveState(); arrangeAuto('自动探测后', { silent: !ok }); refreshAll();
+      return ok;
+    }).catch(function () { return false; });
   }
   function scheduleAutoProbe(force) {
     if (probeTimer) return;
@@ -1202,6 +1315,104 @@
     // 空闲时跑，不和打字/生成抢
     if (hostWin.requestIdleCallback) probeTimer = setTimeout(function () { hostWin.requestIdleCallback(run, { timeout: 4000 }); }, force ? 300 : 1200);
     else probeTimer = setTimeout(run, force ? 300 : 1200);
+  }
+
+
+  /* ---------- 一键智能导入/检测（通用探测，不内置任何站子） ---------- */
+  function parseSmartInput(text) {
+    text = String(text || '').trim();
+    var urlM = text.match(/https?:\/\/[^\s"'<>]+/i) || text.match(/(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s"'<>]*)?/i);
+    var keyM = text.match(/sk-[A-Za-z0-9_\-]{8,}/);
+    return { url: urlM ? urlM[0].replace(/[，。；;]+$/, '') : '', key: keyM ? keyM[0] : '' };
+  }
+  function detectChannels(channels, onStep) {
+    var list = (channels || []).filter(Boolean), done = [];
+    var chain = Promise.resolve();
+    list.forEach(function (ch) {
+      chain = chain.then(function () {
+        if (smartCancel) return null;
+        if (onStep) onStep('检测「' + ch.name + '」：抓广场定价/监控可用率…');
+        return probeChannel(ch, true, onStep).then(function (ok) {
+          done.push({ name: ch.name, ok: ok, message: ch.probe.message });
+          if (ch.accountToken) return queryAccountBalance(ch, true);
+          return null;
+        });
+      });
+    });
+    lastAutoDetect = chain.then(function () {
+      arrangeAuto('导入后自动检测', { silent: true }); refreshAll();
+      return done;
+    });
+    return lastAutoDetect;
+  }
+  function smartImport(text, onStep) {
+    var parsed = parseSmartInput(text);
+    smartCancel = false; smartLog = []; smartResult = null;
+    function step(t) { smartLog.push(t); if (onStep) onStep(t); if ($('acs-overlay')) renderPanel(true); }
+    if (!parsed.url && !parsed.key) return Promise.reject(new Error('贴一个站子网址（或网址+钥匙）再点检测。'));
+    var ch = null;
+    if (parsed.key && !parsed.url) {
+      ch = state.channels.filter(function (c) { return c.keys.some(function (k) { return k.value === parsed.key; }); })[0] || null;
+      if (!ch) return Promise.reject(new Error('只贴钥匙认不出是哪家站子，再贴上站子网址一起检测。'));
+    }
+    smartRunning = true;
+    var origin = parsed.url ? originOf(normalizeBase(parsed.url)) : originOf(normalizeBase(ch.baseUrl));
+    step('认出网址：' + origin.replace(/^https?:\/\//, ''));
+    if (!ch) {
+      ch = state.channels.filter(function (c) { return originOf(normalizeBase(c.baseUrl)) === origin || originOf(c.monitorUrl || '') === origin; })[0] || null;
+    }
+    var isNew = !ch;
+    if (!ch) {
+      var path = normalizeBase(parsed.url).replace(origin, '');
+      ch = normalizeChannel({ id: uid(), name: origin.replace(/^https?:\/\//, ''), baseUrl: /\/v1/i.test(path) ? normalizeBase(parsed.url) : origin + '/v1',
+        monitorUrl: origin, keys: [], models: [] });
+      state.channels.push(ch);
+      step('新建站子，接入地址先按 ' + ch.baseUrl + '，检测网址记住了（只存本地）');
+    } else {
+      if (!ch.monitorUrl) { ch.monitorUrl = origin; ch.statusUrl = origin; }
+      step('找到已有的「' + ch.name + '」，补全它缺的信息');
+    }
+    if (parsed.key && !ch.keys.some(function (k) { return k.value === parsed.key; })) {
+      ch.keys.push({ id: uid(), label: '智能导入', value: parsed.key, enabled: true, errorCount: 0 });
+      step('钥匙已存好（遮罩显示，不进日志）');
+    }
+    saveState();
+    return probeChannel(ch, true, step).then(function (ok) {
+      if (smartCancel) throw new Error('已取消检测，站子已保存，可稍后在渠道页再检测。');
+      step(ok ? '定价/可用率：' + ch.probe.message : '定价/可用率没抓到：' + (ch.probe.failText || '原因不明'));
+      var key = (enabledKeys(ch)[0] || {}).value || '';
+      if (!key) { step('还没钥匙：模型列表拉不了，填上钥匙后会自动拉。'); return null; }
+      step('拉模型列表…');
+      return pullModels(ch.baseUrl, key).then(function (ids) {
+        var common = ids.filter(function (id) { return /claude|gpt|gemini|deepseek|qwen|sonnet|opus|flash|pro/i.test(id); });
+        var pick = (common.length ? common : ids).slice(0, 12), added = 0;
+        pick.forEach(function (id) {
+          if (!ch.models.some(function (m) { return m.modelId === id; })) {
+            ch.models.push(normalizeChannel({ models: [{ id: uid(), modelId: id }] }).models[0]); added++;
+          }
+        });
+        step('模型列表 ' + ids.length + ' 个，已自动勾选常用 ' + pick.length + ' 个（新增 ' + added + '）');
+        return ids;
+      }).catch(function (e) { step('模型列表没拉到：' + (e && e.message ? e.message : '网络/跨域问题') + '，可手动加模型。'); return null; });
+    }).then(function () {
+      if (smartCancel) throw new Error('已取消检测，站子已保存。');
+      if (ch.accountToken) { step('有账号令牌，拉余额…'); return queryAccountBalance(ch, true); }
+      step('没有账号令牌：余额先手动填，或在高级抽屉填令牌后自动拉。');
+      return null;
+    }).then(function () {
+      arrangeAuto('一键智能导入后', { silent: true });
+      smartRunning = false;
+      smartResult = { channelId: ch.id, isNew: isNew, name: ch.name,
+        got: [ch.pricing.unitPriceCny !== '' ? '定价/充值比例' : '', ch.models.length ? ch.models.length + ' 个模型' : '', ch.balanceText ? '余额' : ''].filter(Boolean),
+        missing: [ch.pricing.unitPriceCny === '' ? '定价（可手动填充值比例）' : '', !ch.models.length ? '模型（填钥匙后拉）' : '', !ch.balanceText ? '余额（手动填或填账号令牌）' : ''].filter(Boolean) };
+      step('检测完成：抓到了 ' + (smartResult.got.join('、') || '站子基本信息') + (smartResult.missing.length ? '；还缺 ' + smartResult.missing.join('、') : '；都齐了'));
+      addLog('sys', '一键智能导入「' + ch.name + '」：' + smartResult.got.join('、') + (smartResult.missing.length ? '；待补 ' + smartResult.missing.join('、') : ''));
+      saveState(); refreshAll();
+      return smartResult;
+    }).catch(function (e) {
+      smartRunning = false; saveState(); refreshAll();
+      throw e;
+    });
   }
 
   /* ---------- All API Hub 同款：账号令牌直拉余额/充值比例 ---------- */
@@ -1349,6 +1560,7 @@
     state = migrateState(state);
     saveState();
     arrangeAuto('Hub 数据合并后', { silent: true });
+    detectChannels(state.channels.slice(), null);
     addLog('sys', 'All API Hub 数据已合并：新增 ' + added + ' 个站子、更新 ' + updated + ' 个' + (kept.length ? '；本地手动字段没覆盖：' + kept.slice(0, 5).join('、') : '') + '。余额为快照，后续靠账号令牌自动刷新。');
     refreshAll();
     return { added: added, updated: updated, kept: kept };
@@ -1503,6 +1715,7 @@
     }
     state = migrateState(state);
     saveState();
+    detectChannels(state.channels.slice(), null);
     addLog('sys', '导入备份（' + (mode === 'overwrite' ? '覆盖' : '合并') + '）：' + summary.channels + ' 个站子、' + summary.models + ' 个模型、' + summary.schemes + ' 套方案。导入前已自动留底，可退回。');
     refreshAll();
     return summary;
@@ -2015,6 +2228,21 @@
       + (lock ? '<button class="acs-btn" data-act="unlock" style="flex:1">解锁，恢复全自动</button>' : '')
       + '<button class="acs-btn" data-act="auto-probe" style="flex:1">立即自动检测</button>'
       + '<button class="acs-btn" data-act="open-mini" style="flex:1">小窗</button></div></div>';
+    var famRec = familyRecommend();
+    if (famRec.overall) {
+      html += '<div class="acs-card acs-rec"><div class="acs-name">自动推荐</div>'
+        + '<div class="acs-small">在你已加的模型里，按检测可用率+速度+价格挑的。可用率低于 80% 或异常的不推荐，已降级排后面。</div>'
+        + '<div class="acs-modelrow"><div class="acs-mname"><b>整体最高：' + esc(modelLabel(famRec.overall.model)) + '</b>'
+        + '<div class="acs-small">' + esc(famRec.overall.channel.name) + ' · ' + esc(entryReason(famRec.overall)) + '</div></div>'
+        + '<button class="acs-btn acs-primary" data-act="use-entry" data-cid="' + famRec.overall.channel.id + '" data-mid="' + famRec.overall.model.id + '">用它</button></div>'
+        + famRec.families.filter(function (f) { return f.entry !== famRec.overall; }).map(function (f) {
+            return '<div class="acs-modelrow"><div class="acs-mname"><b>' + esc(f.family) + ' 里最高：' + esc(modelLabel(f.entry.model)) + '</b>'
+              + '<div class="acs-small">' + esc(f.entry.channel.name) + ' · ' + esc(entryReason(f.entry)) + '</div></div>'
+              + '<button class="acs-btn" data-act="use-entry" data-cid="' + f.entry.channel.id + '" data-mid="' + f.entry.model.id + '">用它</button></div>';
+          }).join('')
+        + (famRec.demoted.length ? '<div class="acs-small" style="margin-top:8px"><span class="acs-bad">已降级不推荐：</span>' + famRec.demoted.slice(0, 4).map(function (e) { return esc(modelLabel(e.model)) + '（' + esc(entryReason(e)) + '）'; }).join('；') + '</div>' : '')
+        + '</div>';
+    }
     html += '<div class="acs-card"><div class="acs-name">自动安排排行</div>'
       + '<div class="acs-small">按成功率、速度、真实成本自动排。点「用它」会锁定，自动不再切走。</div>'
       + '<div class="acs-seg" style="margin-top:12px">'
@@ -2026,7 +2254,7 @@
       var cur = e.channel.id === state.activeChannelId && e.model.id === state.activeModelId;
       html += '<div class="acs-modelrow"><div class="acs-chainnum" style="margin-left:0">' + (i + 1) + '</div>'
         + '<div class="acs-mname"><b>' + esc(modelLabel(e.model)) + '</b>' + (cur ? ' <span class="acs-chip acs-mint">当前</span>' : '')
-        + '<div class="acs-small">' + esc(e.channel.name) + ' · ' + esc(entryReason(e)) + '</div></div>'
+        + '<div class="acs-small">' + esc(e.channel.name) + ' · ' + ((e._metrics && e._metrics.rate != null && e._metrics.rate < 80) ? '<span class="acs-bad">' + esc(entryReason(e)) + ' · 已降级</span>' : esc(entryReason(e))) + (e.model.siteSampleLow ? ' · 样本少' : '') + '</div></div>'
         + (cur ? '' : '<button class="acs-btn" data-act="use-entry" data-cid="' + e.channel.id + '" data-mid="' + e.model.id + '">用它</button>') + '</div>';
     });
     html += renderCalculator();
@@ -2045,7 +2273,14 @@
     return html;
   }
   function renderChannels() {
-    var html = '<input class="acs-input" id="acs-search" type="search" placeholder="搜站子、风味、标签、适合的卡、模型…" style="margin-bottom:10px">';
+    var html = '<div class="acs-card acs-rec"><div class="acs-name">一键导入站子</div>'
+      + '<div class="acs-small">贴一个站子网址（或网址+钥匙），点一次：自动检测定价、监控可用率、模型、余额并补全。检测网址你自己填、只存本地，不内置任何站子。</div>'
+      + '<input class="acs-input" id="acs-smart-input" placeholder="贴网址，或网址 + 钥匙" autocapitalize="off" style="margin-top:10px">'
+      + '<div class="acs-row"><button class="acs-btn acs-primary" data-act="smart-import" style="flex:1">' + (smartRunning ? '检测中…' : '一键自动检测导入') + '</button>'
+      + (smartRunning ? '<button class="acs-btn acs-danger" data-act="smart-cancel">取消检测</button>' : '') + '</div>'
+      + (smartLog.length ? '<div class="acs-note" style="background:#e9f6ec;color:#1f2a23">' + smartLog.map(function (t) { return '· ' + esc(t); }).join('<br>') + '</div>' : '')
+      + '</div>';
+    html += '<input class="acs-input" id="acs-search" type="search" placeholder="搜站子、风味、标签、适合的卡、模型…" style="margin-bottom:10px">';
     var ftags = tagList();
     if (ftags.length) html += '<div style="margin-bottom:12px">' + ftags.slice(0, 12).map(function (t) {
       return '<button class="acs-chip" data-act="flavor-chip" data-tag="' + esc(t) + '" style="border:1px solid #e3c98a;min-height:38px;cursor:pointer">' + esc(t) + '</button>'; }).join('') + '</div>';
@@ -2057,7 +2292,16 @@
       html += '<div class="acs-name">' + esc(ch.name) + (isActive ? ' <span class="acs-chip acs-mint">正在用</span>' : '') + (ch.enabled === false ? ' <span class="acs-chip">已停用</span>' : '') + '</div>';
       html += '<div class="acs-meta">' + esc(ch.baseUrl) + '</div>';
       html += '<div class="acs-balance">' + esc(balanceDisplay(ch)) + '</div>';
-      html += '<div class="acs-small" style="margin-top:4px">' + esc(pricingDisplay(ch)) + ' · 数据来源：' + esc(ch.probe.status === 'ok' ? '站子渠道（' + ch.probe.checkedAt + '）' : ch.probe.status === 'none' ? '你的实测（站子没公开渠道）' : '还没探测，打开面板会自动抓') + '</div>';
+      html += '<div class="acs-small" style="margin-top:4px">' + esc(pricingDisplay(ch)) + (ch.pricing.displayRatio ? ' · ' + esc(ch.pricing.displayRatio) : '') + ' · 数据来源：' + esc(ch.probe.status === 'ok' ? (ch.probe.source || '站子渠道') + ' · ' + ch.probe.checkedAt : ch.probe.status === 'none' ? '你的实测' : '还没探测，打开面板会自动抓') + '</div>';
+      if (ch.probe.failText) html += '<div class="acs-note">' + esc(ch.probe.failText) + '</div>';
+      var qlinks = [];
+      if (ch.monitorUrl) qlinks.push({ label: '模型监测', url: ch.monitorUrl, note: '' });
+      if (ch.homepage) qlinks.push({ label: '官网/充值', url: ch.homepage, note: '' });
+      if (ch.backupUrl) qlinks.push({ label: '备用地址', url: ch.backupUrl, note: '' });
+      (ch.quickLinks || []).forEach(function (q) { qlinks.push(q); });
+      if (qlinks.length) html += '<div class="acs-row">' + qlinks.map(function (q) {
+        return '<a class="acs-btn" style="display:inline-flex;align-items:center;text-decoration:none" href="' + esc(/^https?:\/\//i.test(q.url) ? q.url : 'https://' + q.url) + '" target="_blank" rel="noopener">' + esc(q.label) + (q.note ? '（' + esc(q.note) + '）' : '') + '</a>';
+      }).join('') + '</div><div class="acs-small">快捷链接只打开页面，不自动提交/签到。</div>';
       if (ch.flavor) html += '<div style="margin-top:6px">风味：' + esc(ch.flavor) + '</div>';
       if (ch.suitable) html += '<div style="margin-top:4px">适合的卡：' + esc(ch.suitable) + '</div>';
       if (ch.tags) html += '<div>' + chips(ch.tags, 'acs-mint') + '</div>';
@@ -2142,7 +2386,11 @@
       + '<label class="acs-label">标签（逗号分开）</label><input class="acs-input" id="acs-f-tags" value="' + esc(d.tags) + '" placeholder="便宜, 稳定, 备用">'
       + '<label class="acs-label">备注（一句话心得）</label><textarea class="acs-textarea" id="acs-f-note">' + esc(d.note) + '</textarea>'
       + '<label class="acs-label">余额怎么查</label><input class="acs-input" id="acs-f-balancepath" value="' + esc(d.balancePath) + '" placeholder="不懂就空着，自动试常见的；也可填 /api/user/self" autocapitalize="off">'
-      + '<label class="acs-label">站子状态页链接（可选兜底，空着会自动探测）</label><input class="acs-input" id="acs-f-statusurl" value="' + esc(d.statusUrl) + '" placeholder="https://…" autocapitalize="off">'
+      + '<label class="acs-label">检测/模型广场网址（你自己的，只存本地）</label><input class="acs-input" id="acs-f-statusurl" value="' + esc(d.monitorUrl || d.statusUrl) + '" placeholder="贴站子的监测/广场网址，插件自动抓定价和可用率" autocapitalize="off">'
+      + '<label class="acs-label">官网（可选，只存本地）</label><input class="acs-input" id="acs-f-homepage" value="' + esc(d.homepage) + '" placeholder="https://…" autocapitalize="off">'
+      + '<label class="acs-label">备用地址（可选）</label><input class="acs-input" id="acs-f-backupurl" value="' + esc(d.backupUrl) + '" placeholder="https://…" autocapitalize="off">'
+      + '<label class="acs-label">快捷链接（可选，一行一个：名字|网址|备注）</label><textarea class="acs-textarea" id="acs-f-quicklinks" placeholder="比如：补额度|https://…|记得七天内领">' + esc((d.quickLinks || []).map(function (q) { return q.label + '|' + q.url + (q.note ? '|' + q.note : ''); }).join('\n')) + '</textarea>'
+      + '<div class="acs-small">这些都是你自己填的，只存在这台手机里；快捷链接只打开，不自动提交表单、不代签到。</div>'
       + '<label class="acs-label">账号令牌 Access Token（拉余额用，可空）</label><input class="acs-input" id="acs-f-acctoken" type="password" value="' + esc(d.accountToken) + '" placeholder="去站子控制台个人设置里拿，不是聊天钥匙" autocapitalize="off">'
       + '<div class="acs-small">填了就自动用账号接口拉余额/充值比例（All API Hub 同款方法）。只发给这个站子本身，遮罩存储、不进日志，别截图外发。</div>'
       + '<label class="acs-label">用户ID（配账号令牌用，可空）</label><input class="acs-input" id="acs-f-accuid" value="' + esc(d.accountUserId) + '" placeholder="控制台个人设置里能看到" autocapitalize="off">'
@@ -2314,6 +2562,7 @@
   function renderHelp() {
     return '<div class="acs-help">'
       + '<p><b>全自动怎么工作：</b>加好站子后，插件自动探测站子公开的状态/定价/模型渠道，抓每模型成功率、延迟、多少钱一额度；抓不到就用你真实聊天的记录，并标明来源。然后按你选的标准（均衡/速度/成功率/省钱）自动打分排线路、自动切换，报错/太慢/余额低切下家。你什么都不用排。点「用它」会锁定，解锁恢复全自动。手动方案在总览抽屉里，启用后全自动关。</p>'
+      + '<p><b>一键导入/检测：</b>渠道页贴网址（或网址+钥匙）点一次，自动抓广场定价、监控可用率、模型、余额并补全；导入 Hub/WebDAV 后每个站子自动检测。检测/广场网址、官网、备用地址、快捷链接都是你自己填、只存本地，插件不内置任何站子。自动推荐按家族（Gemini/Claude/GPT 等）挑可用率最高的，可用率低的标红降级。</p>'
       + '<p><b>算钱：</b>总览「算钱」抽屉：充值换算、模型真实成本（¥/千token、¥/万字、聊一次）、余额还值多少、同模型跨站比价。都是估算（1字≈0.75 token、输入输出约2:1）。</p>'
       + '<p><b>联动 All API Hub：</b>Hub 数据在浏览器扩展里，酒馆读不到。填账号令牌直拉最自动；WebDAV 同步持续更新（只读）；导入导出文件搬一次。完整导出含明文凭据，别外发，截图遮密码。</p>'
       + '<p><b>更新：</b>打开面板只悄悄提醒，不自己下载。备份页点「单独更新」热切换不用刷新，只升不降。</p>'
@@ -2542,7 +2791,10 @@
       if ($('acs-f-tags')) draft.tags = v('acs-f-tags').trim();
       if ($('acs-f-note')) draft.note = v('acs-f-note').trim();
       if ($('acs-f-balancepath')) draft.balancePath = v('acs-f-balancepath').trim();
-      if ($('acs-f-statusurl')) draft.statusUrl = v('acs-f-statusurl').trim();
+      if ($('acs-f-statusurl')) { draft.monitorUrl = v('acs-f-statusurl').trim(); draft.statusUrl = draft.monitorUrl; }
+      if ($('acs-f-homepage')) draft.homepage = v('acs-f-homepage').trim();
+      if ($('acs-f-backupurl')) draft.backupUrl = v('acs-f-backupurl').trim();
+      if ($('acs-f-quicklinks')) draft.quickLinks = v('acs-f-quicklinks').split(/\n+/).map(function (line) { var a = line.split('|'); return a.length >= 2 ? { label: a[0].trim(), url: a[1].trim(), note: (a[2] || '').trim() } : null; }).filter(Boolean);
       if ($('acs-f-acctoken')) draft.accountToken = v('acs-f-acctoken').trim();
       if ($('acs-f-accuid')) draft.accountUserId = v('acs-f-accuid').trim();
       if ($('acs-f-enabled')) draft.enabled = v('acs-f-enabled') !== '0';
@@ -2692,6 +2944,13 @@
       else if (act === 'open-big') { closeMini(); openPanel(); }
       else if (act === 'mini-close') closeMini();
       else if (act === 'mini-theme') { state.settings.miniTheme = btn.getAttribute('data-theme'); saveState(); renderMini(); toast('小窗美化已换，已保存。'); }
+      else if (act === 'smart-import') {
+        var si = $('acs-smart-input');
+        toast('正在自动检测，进度看下面…');
+        smartImport(si ? si.value : '').then(function (r) { toast('检测完成：「' + r.name + '」抓到了 ' + (r.got.join('、') || '基本信息') + (r.missing.length ? '，还缺 ' + r.missing.join('、') : '')); })
+          .catch(function (e) { toast(e && e.message ? e.message : '检测没成，站子数据没动。'); renderPanel(true); });
+      }
+      else if (act === 'smart-cancel') { smartCancel = true; toast('正在取消检测…'); }
       else if (act === 'add-channel') openEdit('new');
       else if (act === 'edit') openEdit(id);
       else if (act === 'cancel-edit') { editingId = null; draft = null; pickerModels = []; renderPanel(false); }
@@ -3046,9 +3305,13 @@
       setManualUnitPrice: setManualUnitPrice, calcModelCost: calcModelCost, balanceWorth: balanceWorth,
       compareModelCosts: compareModelCosts, unitPrice: unitPrice, costPer10k: costPer10k, pricingDisplay: pricingDisplay,
       entryMetrics: entryMetrics, scoreEntry: scoreEntry, arrangeAuto: arrangeAuto, autoScheme: autoScheme,
-      lockedEntry: lockedEntry, entryReason: entryReason,
+      lockedEntry: lockedEntry, entryReason: entryReason, modelFamily: modelFamily, familyRecommend: familyRecommend,
       probeCandidates: probeCandidates, parseProbeData: parseProbeData, probeChannel: probeChannel, scheduleAutoProbe: scheduleAutoProbe,
       parseAccountSelf: parseAccountSelf, queryAccountBalance: queryAccountBalance,
+      parseSiteStatus: parseSiteStatus, parsePerfData: parsePerfData, probeOrigins: probeOrigins, probeFailText: probeFailText,
+      parseSmartInput: parseSmartInput, smartImport: smartImport, detectChannels: detectChannels,
+      getSmart: function () { return { log: smartLog.slice(), result: smartResult, running: smartRunning }; },
+      cancelSmart: function () { smartCancel = true; }, getLastAutoDetect: function () { return lastAutoDetect; },
       summarizeHubExport: summarizeHubExport, importHubExport: importHubExport, mergeHubChannels: mergeHubChannels,
       syncWebdav: syncWebdav, resolveWebdavUrl: resolveWebdavUrl, isEncryptedHubEnvelope: isEncryptedHubEnvelope,
       decryptHubEnvelope: decryptHubEnvelope, scheduleSave: scheduleSave, isTyping: isTyping,
